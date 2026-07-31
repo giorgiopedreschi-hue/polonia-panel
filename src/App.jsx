@@ -1,67 +1,109 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import { createClient } from '@supabase/supabase-js'
 import Dashboard from './components/Dashboard'
-import Clientes  from './components/Clientes'
-import Campanas  from './components/Campanas'
+import Clientes from './components/Clientes'
+import Campanas from './components/Campanas'
 import Analytics from './components/Analytics'
-import Agente    from './components/Agente'
-import Flujos    from './components/Flujos'
-import '../src/index.css'
-
-const supabase = createClient(
-  'https://scjbfdbyygmkenjubdzg.supabase.co',
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InNjamJmZGJ5eWdta2VuanViZHpnIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NDU2NzEwNSwiZXBwIjoyMDkwMTQzMTA1fQ.fBTf6zivCDoRLDM4lN2FwkiHayh_Tny8pYKgGo9ZI58'
-)
+import Agente from './components/Agente'
+import Flujos from './components/Flujos'
+import ErrorBoundary from './components/ErrorBoundary'
+import ConfigError from './components/ConfigError'
+import { SUPABASE_URL, SUPABASE_ANON_KEY, API_BASE, erroresConfig, FASE } from './lib/config'
+import { getJSON } from './lib/api'
 
 const TABS = [
-  { id: 'dashboard', label: 'Dashboard',   icon: '⬡' },
-  { id: 'clientes',  label: 'Clientes',    icon: '⬡' },
-  { id: 'campanas',  label: 'Campañas IA', icon: '⬡' },
-  { id: 'analytics', label: 'Analytics',   icon: '⬡' },
-  { id: 'agente',    label: 'Agente IA',   icon: '⬡' },
-  { id: 'flujos',    label: 'Flujos N8n',  icon: '⬡' },
+  { id: 'dashboard', label: 'Dashboard',   fase: 1 },
+  { id: 'clientes',  label: 'Clientes',    fase: 1 },
+  { id: 'campanas',  label: 'Campañas IA', fase: 1 },
+  { id: 'flujos',    label: 'Flujos N8n',  fase: 1 },
+  { id: 'analytics', label: 'Analytics',   fase: 2 },
+  { id: 'agente',    label: 'Agente IA',   fase: 2 },
 ]
 
+const HEALTH_MS = 30000
+
 export default function App() {
-  const [tab, setTab]                   = useState('dashboard')
+  // Sin las credenciales no tiene sentido montar nada: antes se creaba el
+  // cliente igual y cada consulta fallaba por separado sin explicar por qué.
+  if (erroresConfig.length > 0) return <ConfigError errores={erroresConfig} />
+  return <Panel />
+}
+
+function Panel() {
+  const supabase = useMemo(
+    () => createClient(SUPABASE_URL, SUPABASE_ANON_KEY),
+    []
+  )
+
+  const visibles = useMemo(() => TABS.filter((t) => t.fase <= FASE), [])
+  const [tab, setTab] = useState(visibles[0].id)
   const [sistemaStatus, setSistemaStatus] = useState(null)
+  // 'conectando' evita pintar OFFLINE en rojo antes de la primera respuesta.
+  const [conexion, setConexion] = useState('conectando')
+  const [hoy, setHoy] = useState(() => new Date())
 
   useEffect(() => {
-    const check = () =>
-      fetch('https://webhook.polonia-marketing.uk/health')
-        .then(r => r.json())
-        .then(setSistemaStatus)
-        .catch(() => setSistemaStatus({ status: 'error' }))
+    let vivo = true
+    const control = new AbortController()
+
+    const check = async () => {
+      try {
+        // getJSON trae timeout propio: antes un endpoint colgado dejaba
+        // peticiones vivas acumulándose cada 30s para siempre.
+        const d = await getJSON(`${API_BASE}/health`, { signal: control.signal, timeoutMs: 10000 })
+        if (!vivo) return
+        setSistemaStatus(d)
+        setConexion(d?.status === 'ok' ? 'ok' : 'error')
+      } catch {
+        if (!vivo) return
+        setSistemaStatus(null)
+        setConexion('error')
+      }
+    }
+
     check()
-    const t = setInterval(check, 30000)
+    const t = setInterval(check, HEALTH_MS)
+    return () => { vivo = false; control.abort(); clearInterval(t) }
+  }, [])
+
+  // La fecha se calculaba una vez en el render: una pestaña abierta pasada la
+  // medianoche seguía mostrando el día anterior indefinidamente.
+  useEffect(() => {
+    const t = setInterval(() => {
+      setHoy((prev) => {
+        const ahora = new Date()
+        return ahora.toDateString() === prev.toDateString() ? prev : ahora
+      })
+    }, 60000)
     return () => clearInterval(t)
   }, [])
 
-  const online = sistemaStatus?.status === 'ok'
+  const estado = {
+    conectando: { texto: 'CONECTANDO', color: 'var(--text3)', dot: 'dot-gray' },
+    ok:         { texto: 'ONLINE',     color: 'var(--green)', dot: 'dot-green' },
+    error:      { texto: 'OFFLINE',    color: 'var(--red)',   dot: 'dot-red' },
+  }[conexion]
+
+  const tabActual = visibles.find((t) => t.id === tab) || visibles[0]
 
   return (
     <div className="layout">
-      {/* ── SIDEBAR ──────────────────────────────── */}
       <aside className="sidebar">
         <div className="sidebar-logo">
-          <div className="logo-text">
-            Polon<span className="logo-accent">IA</span>
-          </div>
-          <div className="logo-sub">v4.1 · Social Verse</div>
+          <div className="logo-text">Polon<span className="logo-accent">IA</span></div>
+          <div className="logo-sub">Fase {FASE} · Social Verse</div>
         </div>
 
         <div className="sidebar-status">
           <div className="status-label">Sierra Agent</div>
           <div className="status-indicator">
-            <div className={`dot ${online ? 'dot-green' : 'dot-red'}`} />
-            <span className="status-text" style={{ color: online ? 'var(--green)' : 'var(--red)' }}>
-              {online ? 'ONLINE' : 'OFFLINE'}
-            </span>
+            <div className={`dot ${estado.dot}`} />
+            <span className="status-text" style={{ color: estado.color }}>{estado.texto}</span>
           </div>
         </div>
 
         <nav className="sidebar-nav">
-          {TABS.map(t => (
+          {visibles.map((t) => (
             <button
               key={t.id}
               className={`nav-btn ${tab === t.id ? 'active' : ''}`}
@@ -74,19 +116,29 @@ export default function App() {
 
         <div className="sidebar-footer">
           <div className="sidebar-date mono">
-            {new Date().toLocaleDateString('es-MX', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}
+            {hoy.toLocaleDateString('es-MX', {
+              weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
+            })}
           </div>
+          {FASE === 1 && (
+            <div style={{ fontSize: '10px', color: 'var(--text3)', marginTop: '8px', lineHeight: 1.5 }}>
+              Fase 2 (WhatsApp) oculta.<br />Actívala con VITE_FASE=2
+            </div>
+          )}
         </div>
       </aside>
 
-      {/* ── MAIN ─────────────────────────────────── */}
       <main className="main">
-        {tab === 'dashboard'  && <Dashboard supabase={supabase} sistemaStatus={sistemaStatus} />}
-        {tab === 'clientes'   && <Clientes  supabase={supabase} />}
-        {tab === 'campanas'   && <Campanas />}
-        {tab === 'analytics'  && <Analytics />}
-        {tab === 'agente'     && <Agente sistemaStatus={sistemaStatus} setSistemaStatus={setSistemaStatus} />}
-        {tab === 'flujos'     && <Flujos />}
+        {/* Una frontera por pestaña: un fallo queda contenido en su sección en
+            vez de tumbar el panel completo y dejar la página en blanco. */}
+        <ErrorBoundary key={tabActual.id} seccion={tabActual.label}>
+          {tab === 'dashboard' && <Dashboard supabase={supabase} sistemaStatus={sistemaStatus} />}
+          {tab === 'clientes'  && <Clientes supabase={supabase} />}
+          {tab === 'campanas'  && <Campanas />}
+          {tab === 'flujos'    && <Flujos />}
+          {tab === 'analytics' && <Analytics />}
+          {tab === 'agente'    && <Agente sistemaStatus={sistemaStatus} setSistemaStatus={setSistemaStatus} />}
+        </ErrorBoundary>
       </main>
     </div>
   )

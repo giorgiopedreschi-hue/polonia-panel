@@ -1,6 +1,8 @@
-import { useState, useEffect } from 'react'
-
-const API = 'https://webhook.polonia-marketing.uk'
+import { useState, useEffect, useRef, useCallback } from 'react'
+import { API_BASE } from '../lib/config'
+import { getJSON, postJSON, comoArray, fueCancelado, ApiError } from '../lib/api'
+import { veredictoScore, tieneScore } from '../lib/scoring'
+import { ScoreBadge, SimulacionDetalle } from './MiroFish'
 
 const OBJETIVOS = [
   { value: 'cierre', label: 'Cierre de venta' },
@@ -8,6 +10,17 @@ const OBJETIVOS = [
   { value: 'lead', label: 'Capturar lead' },
   { value: 'info', label: 'Informar' },
 ]
+
+const FORM_VACIO = {
+  nombre: '', descripcion: '', objetivo: 'agendar',
+  tono: 'profesional y amigable', cta: '', horario_atencion: 'Lunes-Viernes 9:00-18:00',
+}
+const CREATIVO_VACIO = { copy: '', cta: '', imagen_desc: '', segmento: '' }
+
+// MiroFish tarda ~30s. Sondeamos cada 5s hasta 90s y después nos rendimos
+// avisando — antes el corte era mudo y dejaba el spinner girando para siempre.
+const POLL_INTERVALO_MS = 5000
+const POLL_MAX_MS = 90000
 
 export default function Campanas() {
   const [clientes, setClientes] = useState([])
@@ -17,192 +30,310 @@ export default function Campanas() {
   const [modo, setModo] = useState('lista')
   const [saving, setSaving] = useState(false)
   const [simulando, setSimulando] = useState(false)
-  const [msg, setMsg] = useState('')
+  const [cargando, setCargando] = useState(false)
+  const [msg, setMsg] = useState(null)   // { tipo: 'ok' | 'error', texto }
+  const [errorCarga, setErrorCarga] = useState(null)
   const [productos, setProductos] = useState([{ nombre: '', precio: '', descripcion: '' }])
   const [usarMiroFish, setUsarMiroFish] = useState(true)
-  const [form, setForm] = useState({
-    nombre: '', descripcion: '', objetivo: 'agendar',
-    tono: 'profesional y amigable', cta: '', horario_atencion: 'Lunes-Viernes 9:00-18:00'
-  })
-  const [creativo, setCreativo] = useState({
-    copy: '', cta: '', imagen_desc: '', segmento: ''
-  })
+  const [form, setForm] = useState(FORM_VACIO)
+  const [creativo, setCreativo] = useState(CREATIVO_VACIO)
+
+  // Cancela el sondeo en curso cuando cambia el cliente o se desmonta la
+  // pestaña. Sin esto el polling seguía vivo contra el cliente anterior y al
+  // resolver pisaba la lista del cliente actual con datos ajenos.
+  const pollAbort = useRef(null)
+
+  const ok = (texto) => setMsg({ tipo: 'ok', texto })
+  const error = (texto) => setMsg({ tipo: 'error', texto })
 
   useEffect(() => {
-    fetch(`${API}/clientes`).then(r => r.json()).then(d => {
-      setClientes(d.clientes || [])
-      if (d.clientes?.length > 0) setClienteId(d.clientes[0].id)
+    const control = new AbortController()
+    getJSON(`${API_BASE}/clientes`, { signal: control.signal })
+      .then((d) => {
+        const lista = comoArray(d.clientes)
+        setClientes(lista)
+        if (lista.length > 0) setClienteId((actual) => actual || lista[0].id)
+      })
+      .catch((e) => {
+        if (!fueCancelado(e)) setErrorCarga(`No se pudieron cargar los clientes: ${e.message}`)
+      })
+    return () => control.abort()
+  }, [])
+
+  /** Trae el historial de simulaciones del cliente en UNA sola petición. */
+  const cargarSimulaciones = useCallback(async (id, signal) => {
+    const sd = await getJSON(`${API_BASE}/simular/historial/${id}`, { signal })
+    const mapa = {}
+    comoArray(sd.simulaciones).forEach((s) => {
+      if (s.campana_id) mapa[s.campana_id] = s.analisis
     })
+    return mapa
   }, [])
 
   useEffect(() => {
     if (!clienteId) return
-    fetch(`${API}/campanas/${clienteId}`).then(r => r.json()).then(d => {
-      const camps = d.campanas || []
-      setCampanas(camps)
-      // Cargar simulaciones para campañas con simulacion_id
-      camps.forEach(c => {
-        if (c.simulacion_id && !simulaciones[c.id]) {
-          fetch(`${API}/simular/historial/${clienteId}`)
-            .then(r => r.json())
-            .then(sd => {
-              const map = {}
-              ;(sd.simulaciones || []).forEach(s => {
-                if (s.campana_id) map[s.campana_id] = s.analisis
-              })
-              setSimulaciones(map)
-            })
+    const control = new AbortController()
+    setCargando(true)
+    setErrorCarga(null)
+
+    ;(async () => {
+      try {
+        const d = await getJSON(`${API_BASE}/campanas/${clienteId}`, { signal: control.signal })
+        const camps = comoArray(d.campanas)
+        setCampanas(camps)
+
+        // Antes esto vivía dentro de un forEach sobre las campañas, así que
+        // disparaba N peticiones idénticas a la misma URL y cada respuesta
+        // reemplazaba el mapa completo. Es una sola llamada por cliente.
+        if (camps.some((c) => c.simulacion_id)) {
+          setSimulaciones(await cargarSimulaciones(clienteId, control.signal))
+        } else {
+          setSimulaciones({})
         }
-      })
-    })
-  }, [clienteId])
+      } catch (e) {
+        if (!fueCancelado(e)) {
+          setCampanas([])
+          setErrorCarga(`No se pudieron cargar las campañas: ${e.message}`)
+        }
+      } finally {
+        if (!control.signal.aborted) setCargando(false)
+      }
+    })()
 
-  const agregarProducto = () => setProductos([...productos, { nombre: '', precio: '', descripcion: '' }])
-  const removeProducto = (i) => setProductos(productos.filter((_, idx) => idx !== i))
-  const updateProducto = (i, field, val) => {
-    const updated = [...productos]
-    updated[i][field] = val
-    setProductos(updated)
-  }
-
-  const pollSimulacion = async (campanaId, intentos = 0) => {
-    if (intentos > 12) return // máx 60 segundos
-    await new Promise(r => setTimeout(r, 5000))
-    const d = await fetch(`${API}/campanas/${clienteId}`).then(r => r.json())
-    const camp = (d.campanas || []).find(c => c.id === campanaId)
-    if (camp?.simulacion_score !== null && camp?.simulacion_score !== undefined) {
-      setCampanas(d.campanas || [])
-      // Cargar detalle
-      const sd = await fetch(`${API}/simular/historial/${clienteId}`).then(r => r.json())
-      const map = { ...simulaciones }
-      ;(sd.simulaciones || []).forEach(s => {
-        if (s.campana_id) map[s.campana_id] = s.analisis
-      })
-      setSimulaciones(map)
+    return () => {
+      control.abort()
+      pollAbort.current?.abort()   // cambiar de cliente cancela la simulación en curso
       setSimulando(false)
-      const score = camp.simulacion_score
-      setMsg(`✅ Campaña guardada. MiroFish score: ${score}/100 — ${score >= 70 ? '🟢 Lista para lanzar' : score >= 50 ? '🟡 Ajustar antes de lanzar' : '🔴 Necesita cambios'}`)
-    } else {
-      pollSimulacion(campanaId, intentos + 1)
+    }
+  }, [clienteId, cargarSimulaciones])
+
+  const agregarProducto = () => setProductos((p) => [...p, { nombre: '', precio: '', descripcion: '' }])
+  const removeProducto = (i) => setProductos((p) => p.filter((_, idx) => idx !== i))
+
+  // `[...productos]` copia el array pero no los objetos de dentro, así que
+  // `updated[i][field] = val` mutaba el estado actual. Reemplazamos el objeto.
+  const updateProducto = (i, field, val) =>
+    setProductos((p) => p.map((item, idx) => (idx === i ? { ...item, [field]: val } : item)))
+
+  /**
+   * Sondea hasta que la campaña tenga score. Bucle en vez de recursión: un
+   * único punto de salida, y todos los caminos apagan el spinner.
+   */
+  const sondearSimulacion = useCallback(async (campanaId, idCliente) => {
+    const control = new AbortController()
+    pollAbort.current?.abort()
+    pollAbort.current = control
+
+    const limite = Date.now() + POLL_MAX_MS
+    try {
+      while (Date.now() < limite) {
+        await new Promise((r) => setTimeout(r, POLL_INTERVALO_MS))
+        if (control.signal.aborted) return
+
+        const d = await getJSON(`${API_BASE}/campanas/${idCliente}`, { signal: control.signal })
+        const camps = comoArray(d.campanas)
+        const camp = camps.find((c) => c.id === campanaId)
+
+        if (camp && tieneScore(camp.simulacion_score)) {
+          setCampanas(camps)
+          try {
+            setSimulaciones(await cargarSimulaciones(idCliente, control.signal))
+          } catch { /* el detalle es opcional: el score ya se muestra */ }
+          ok(`Campaña guardada. MiroFish: ${camp.simulacion_score}/100 — ${veredictoScore(camp.simulacion_score)}`)
+          return
+        }
+      }
+      // Se agotó el tiempo. Antes esto era un `return` mudo.
+      error('MiroFish no devolvió resultado en 90s. La campaña sí se guardó — recarga en un momento para ver el score.')
+    } catch (e) {
+      if (fueCancelado(e)) return
+      error(`Se perdió el seguimiento de la simulación: ${e.message}. La campaña se guardó.`)
+    } finally {
+      if (!control.signal.aborted) setSimulando(false)
+      if (pollAbort.current === control) pollAbort.current = null
+    }
+  }, [cargarSimulaciones])
+
+  useEffect(() => () => pollAbort.current?.abort(), [])
+
+  const guardar = async () => {
+    if (!form.nombre.trim()) return error('El nombre de la campaña es requerido')
+    if (!clienteId) return error('Selecciona un cliente')
+
+    setSaving(true)
+    setMsg(null)
+    const idCliente = clienteId
+    try {
+      const body = {
+        cliente_id: idCliente,
+        datos_campana: { ...form, productos: productos.filter((p) => p.nombre.trim()) },
+      }
+      const conSimulacion = usarMiroFish && creativo.copy.trim() && creativo.cta.trim()
+      if (conSimulacion) body.creativo = creativo
+
+      const d = await postJSON(`${API_BASE}/entrenar-campana`, body)
+
+      // Refrescamos la lista antes de limpiar, para que si algo falla aquí el
+      // usuario no se quede sin lo que escribió.
+      try {
+        const lista = await getJSON(`${API_BASE}/campanas/${idCliente}`)
+        setCampanas(comoArray(lista.campanas))
+      } catch { /* no es fatal: el guardado ya ocurrió */ }
+
+      setModo('lista')
+      setForm(FORM_VACIO)
+      setProductos([{ nombre: '', precio: '', descripcion: '' }])
+      setCreativo(CREATIVO_VACIO)
+
+      const campanaId = d.campana?.id
+      if (d.simulacion === 'en_proceso' && campanaId) {
+        setSimulando(true)
+        ok('Campaña guardada. MiroFish simulando… (~30 seg)')
+        sondearSimulacion(campanaId, idCliente)
+      } else if (d.simulacion === 'en_proceso') {
+        // El backend dijo que simula pero no mandó el id: no hay a qué sondear.
+        ok('Campaña guardada. La simulación quedó en proceso — recarga en un momento para ver el score.')
+      } else {
+        ok('Campaña guardada.')
+      }
+    } catch (e) {
+      error(e instanceof ApiError ? e.message : `Error inesperado: ${e.message}`)
+    } finally {
+      setSaving(false)
     }
   }
 
-  const guardar = async () => {
-    if (!form.nombre || !clienteId) return setMsg('❌ Nombre y cliente son requeridos')
-    setSaving(true)
-    setMsg('')
-    try {
-      const body = {
-        cliente_id: clienteId,
-        datos_campana: { ...form, productos: productos.filter(p => p.nombre) }
-      }
-      if (usarMiroFish && creativo.copy && creativo.cta) {
-        body.creativo = creativo
-      }
-      const r = await fetch(`${API}/entrenar-campana`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      })
-      const d = await r.json()
-      if (d.ok) {
-        setModo('lista')
-        fetch(`${API}/campanas/${clienteId}`).then(r => r.json()).then(d => setCampanas(d.campanas || []))
-        setForm({ nombre: '', descripcion: '', objetivo: 'agendar', tono: 'profesional y amigable', cta: '', horario_atencion: 'Lunes-Viernes 9:00-18:00' })
-        setProductos([{ nombre: '', precio: '', descripcion: '' }])
-        setCreativo({ copy: '', cta: '', imagen_desc: '', segmento: '' })
-        if (d.simulacion === 'en_proceso') {
-          setSimulando(true)
-          setMsg('✅ Campaña guardada. MiroFish simulando... (~30 seg)')
-          pollSimulacion(d.campana.id)
-        } else {
-          setMsg('✅ Campaña guardada. Sierra ya usa este contexto.')
-        }
-      } else {
-        setMsg(`❌ Error: ${d.error}`)
-      }
-    } catch (e) { setMsg(`❌ ${e.message}`) }
-    setSaving(false)
+  const input = (label, key, placeholder = '', textarea = false, obj = null, setObj = null) => {
+    const valor = obj ? obj[key] : form[key]
+    const alCambiar = (e) =>
+      obj ? setObj({ ...obj, [key]: e.target.value }) : setForm((f) => ({ ...f, [key]: e.target.value }))
+    const estilo = {
+      width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)',
+      borderRadius: '8px', padding: '10px 14px', color: 'var(--text)', fontSize: '14px',
+      boxSizing: 'border-box',
+    }
+    return (
+      <div style={{ marginBottom: '16px' }}>
+        <label style={{
+          fontSize: '12px', color: 'var(--text3)', textTransform: 'uppercase',
+          letterSpacing: '1px', display: 'block', marginBottom: '6px',
+        }}>{label}</label>
+        {textarea
+          ? <textarea value={valor} onChange={alCambiar} placeholder={placeholder} rows={3} style={{ ...estilo, resize: 'vertical' }} />
+          : <input value={valor} onChange={alCambiar} placeholder={placeholder} style={estilo} />}
+      </div>
+    )
   }
 
-  const input = (label, key, placeholder = '', textarea = false, obj = null, setObj = null) => (
-    <div style={{ marginBottom: '16px' }}>
-      <label style={{ fontSize: '12px', color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: '1px', display: 'block', marginBottom: '6px' }}>{label}</label>
-      {textarea
-        ? <textarea value={obj ? obj[key] : form[key]} onChange={e => obj ? setObj({ ...obj, [key]: e.target.value }) : setForm({ ...form, [key]: e.target.value })} placeholder={placeholder} rows={3} style={{ width: '100%', background: 'var(--bg1)', border: '1px solid var(--border)', borderRadius: '8px', padding: '10px 14px', color: 'var(--text1)', fontSize: '14px', resize: 'vertical', boxSizing: 'border-box' }} />
-        : <input value={obj ? obj[key] : form[key]} onChange={e => obj ? setObj({ ...obj, [key]: e.target.value }) : setForm({ ...form, [key]: e.target.value })} placeholder={placeholder} style={{ width: '100%', background: 'var(--bg1)', border: '1px solid var(--border)', borderRadius: '8px', padding: '10px 14px', color: 'var(--text1)', fontSize: '14px', boxSizing: 'border-box' }} />
-      }
-    </div>
-  )
+  const puedeSimular = usarMiroFish && creativo.copy.trim() && creativo.cta.trim()
 
   return (
-    <div>
+    <div className="animate-in">
       <div style={{ marginBottom: '28px', display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
         <div>
           <h1 style={{ fontSize: '26px', fontWeight: 800, marginBottom: '4px' }}>Campañas IA</h1>
-          <p style={{ color: 'var(--text2)', fontSize: '14px' }}>Entrena a Sierra + simula con MiroFish antes de lanzar</p>
+          <p style={{ color: 'var(--text2)', fontSize: '14px' }}>
+            Simula el creativo con MiroFish antes de lanzarlo a Meta
+          </p>
         </div>
         <button onClick={() => setModo(modo === 'nueva' ? 'lista' : 'nueva')} style={{
           padding: '10px 20px', background: 'var(--accent)', color: '#fff', border: 'none',
-          borderRadius: '8px', cursor: 'pointer', fontWeight: 700, fontSize: '14px'
+          borderRadius: '8px', cursor: 'pointer', fontWeight: 700, fontSize: '14px',
         }}>
           {modo === 'nueva' ? '← Volver' : '+ Nueva Campaña'}
         </button>
       </div>
 
       <div style={{ marginBottom: '24px' }}>
-        <select value={clienteId} onChange={e => setClienteId(e.target.value)} style={{
-          background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: '8px',
-          padding: '10px 16px', color: 'var(--text1)', fontSize: '14px', cursor: 'pointer'
-        }}>
-          {clientes.map(c => <option key={c.id} value={c.id}>{c.nombre}</option>)}
-        </select>
+        {clientes.length === 0 && !errorCarga ? (
+          <div style={{ color: 'var(--text3)', fontSize: '13px' }}>
+            No hay clientes registrados. Crea uno en la pestaña Clientes.
+          </div>
+        ) : (
+          <select value={clienteId} onChange={(e) => setClienteId(e.target.value)} style={{
+            background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: '8px',
+            padding: '10px 16px', color: 'var(--text)', fontSize: '14px', cursor: 'pointer',
+          }}>
+            {clientes.map((c) => <option key={c.id} value={c.id}>{c.nombre}</option>)}
+          </select>
+        )}
       </div>
+
+      {errorCarga && (
+        <div style={{
+          padding: '12px 16px', borderRadius: '8px', marginBottom: '20px',
+          background: 'rgba(239,68,68,0.1)', border: '1px solid var(--red)',
+          color: 'var(--red)', fontSize: '14px',
+        }}>{errorCarga}</div>
+      )}
 
       {msg && (
         <div style={{
           padding: '12px 16px', borderRadius: '8px', marginBottom: '20px',
-          background: msg.startsWith('✅') ? 'rgba(34,197,94,0.1)' : 'rgba(239,68,68,0.1)',
-          border: `1px solid ${msg.startsWith('✅') ? 'var(--green)' : 'var(--red)'}`,
-          fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px'
+          background: msg.tipo === 'ok' ? 'rgba(16,185,129,0.1)' : 'rgba(239,68,68,0.1)',
+          border: `1px solid ${msg.tipo === 'ok' ? 'var(--green)' : 'var(--red)'}`,
+          color: msg.tipo === 'ok' ? 'var(--green)' : 'var(--red)',
+          fontSize: '14px', display: 'flex', alignItems: 'center', gap: '8px',
         }}>
           {simulando && <span style={{ display: 'inline-block', animation: 'spin 1s linear infinite', fontSize: '16px' }}>⟳</span>}
-          {msg}
+          {msg.texto}
         </div>
       )}
 
       {modo === 'lista' && (
         <div>
-          {campanas.length === 0
-            ? <div style={{ color: 'var(--text3)', fontSize: '14px', padding: '40px 0' }}>No hay campañas. Crea la primera.</div>
-            : campanas.map(c => (
+          {cargando ? (
+            <div style={{ color: 'var(--text3)', fontSize: '14px', padding: '40px 0' }}>Cargando campañas…</div>
+          ) : campanas.length === 0 ? (
+            <div style={{ color: 'var(--text3)', fontSize: '14px', padding: '40px 0' }}>
+              {errorCarga ? 'No se pudo cargar la lista.' : 'No hay campañas. Crea la primera.'}
+            </div>
+          ) : (
+            campanas.map((c) => (
               <div key={c.id} style={{
                 background: 'var(--bg2)',
                 border: `1px solid ${c.activa ? 'var(--green)' : 'var(--border)'}`,
-                borderRadius: '12px', padding: '20px', marginBottom: '12px'
+                borderRadius: '12px', padding: '20px', marginBottom: '12px',
               }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
                   <div style={{ flex: 1 }}>
                     <div style={{ fontWeight: 700, fontSize: '16px', marginBottom: '4px' }}>{c.nombre}</div>
-                    <div style={{ fontSize: '13px', color: 'var(--text2)', marginBottom: '8px' }}>{c.descripcion}</div>
+                    {c.descripcion && (
+                      <div style={{ fontSize: '13px', color: 'var(--text2)', marginBottom: '8px' }}>{c.descripcion}</div>
+                    )}
                     <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap' }}>
-                      <span style={{ fontSize: '11px', background: 'rgba(249,115,22,0.1)', color: 'var(--accent)', padding: '3px 8px', borderRadius: '4px' }}>{c.objetivo}</span>
-                      <span style={{ fontSize: '11px', color: 'var(--text3)', fontFamily: 'Space Mono' }}>{c.tono}</span>
+                      {c.objetivo && (
+                        <span style={{
+                          fontSize: '11px', background: 'rgba(249,115,22,0.1)', color: 'var(--accent)',
+                          padding: '3px 8px', borderRadius: '4px',
+                        }}>{c.objetivo}</span>
+                      )}
+                      {c.tono && (
+                        <span style={{ fontSize: '11px', color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace' }}>{c.tono}</span>
+                      )}
                     </div>
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '8px' }}>
-                    {c.activa && <span style={{ fontSize: '11px', background: 'rgba(34,197,94,0.1)', color: 'var(--green)', padding: '4px 10px', borderRadius: '20px', fontWeight: 700 }}>ACTIVA</span>}
+                    {c.activa && (
+                      <span style={{
+                        fontSize: '11px', background: 'rgba(16,185,129,0.1)', color: 'var(--green)',
+                        padding: '4px 10px', borderRadius: '20px', fontWeight: 700,
+                      }}>ACTIVA</span>
+                    )}
                     <ScoreBadge score={c.simulacion_score} veredicto={c.simulacion_veredicto} />
                   </div>
                 </div>
 
-                {c.productos?.length > 0 && (
+                {comoArray(c.productos).length > 0 && (
                   <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
                     <div style={{ fontSize: '11px', color: 'var(--text3)', marginBottom: '6px' }}>PRODUCTOS</div>
                     <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                      {c.productos.map((p, i) => (
-                        <span key={i} style={{ fontSize: '12px', background: 'var(--bg1)', border: '1px solid var(--border)', padding: '4px 10px', borderRadius: '6px' }}>
-                          {p.nombre} {p.precio && `· ${p.precio}`}
+                      {comoArray(c.productos).map((p, i) => (
+                        <span key={`${p.nombre}-${i}`} style={{
+                          fontSize: '12px', background: 'var(--bg3)', border: '1px solid var(--border)',
+                          padding: '4px 10px', borderRadius: '6px',
+                        }}>
+                          {p.nombre}{p.precio ? ` · ${p.precio}` : ''}
                         </span>
                       ))}
                     </div>
@@ -212,81 +343,129 @@ export default function Campanas() {
                 <SimulacionDetalle sim={simulaciones[c.id]} />
               </div>
             ))
-          }
+          )}
         </div>
       )}
 
       {modo === 'nueva' && (
         <div style={{ background: 'var(--bg2)', border: '1px solid var(--border)', borderRadius: '12px', padding: '28px' }}>
-          <div style={{ fontSize: '16px', fontWeight: 700, marginBottom: '24px' }}>Nueva Campaña para Sierra</div>
+          <div style={{ fontSize: '16px', fontWeight: 700, marginBottom: '24px' }}>Nueva Campaña</div>
 
           {input('Nombre de la campaña', 'nombre', 'Ej: Clan Automotriz - Abril 2026')}
-          {input('Descripción del negocio', 'descripcion', 'Qué vende, a quién, dónde...', true)}
+          {input('Descripción del negocio', 'descripcion', 'Qué vende, a quién, dónde…', true)}
 
           <div style={{ marginBottom: '16px' }}>
-            <label style={{ fontSize: '12px', color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: '1px', display: 'block', marginBottom: '6px' }}>Objetivo de Sierra</label>
-            <select value={form.objetivo} onChange={e => setForm({ ...form, objetivo: e.target.value })} style={{ width: '100%', background: 'var(--bg1)', border: '1px solid var(--border)', borderRadius: '8px', padding: '10px 14px', color: 'var(--text1)', fontSize: '14px' }}>
-              {OBJETIVOS.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+            <label style={{
+              fontSize: '12px', color: 'var(--text3)', textTransform: 'uppercase',
+              letterSpacing: '1px', display: 'block', marginBottom: '6px',
+            }}>Objetivo</label>
+            <select
+              value={form.objetivo}
+              onChange={(e) => setForm((f) => ({ ...f, objetivo: e.target.value }))}
+              style={{
+                width: '100%', background: 'var(--bg3)', border: '1px solid var(--border)',
+                borderRadius: '8px', padding: '10px 14px', color: 'var(--text)', fontSize: '14px',
+              }}
+            >
+              {OBJETIVOS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </div>
 
           {input('Tono de voz', 'tono', 'Ej: profesional y urgente')}
-          {input('Call to Action de Sierra', 'cta', 'Ej: Agenda tu prueba de manejo gratis')}
+          {input('Call to Action', 'cta', 'Ej: Agenda tu prueba de manejo gratis')}
           {input('Horario de atención', 'horario_atencion', 'Ej: Lunes-Sábado 9:00-19:00')}
 
           <div style={{ marginBottom: '20px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '10px' }}>
-              <label style={{ fontSize: '12px', color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: '1px' }}>Productos / Servicios</label>
-              <button onClick={agregarProducto} style={{ fontSize: '12px', color: 'var(--accent)', background: 'none', border: 'none', cursor: 'pointer', fontWeight: 700 }}>+ Agregar</button>
+              <label style={{
+                fontSize: '12px', color: 'var(--text3)', textTransform: 'uppercase', letterSpacing: '1px',
+              }}>Productos / Servicios</label>
+              <button onClick={agregarProducto} style={{
+                fontSize: '12px', color: 'var(--accent)', background: 'none', border: 'none',
+                cursor: 'pointer', fontWeight: 700,
+              }}>+ Agregar</button>
             </div>
             {productos.map((p, i) => (
               <div key={i} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr 2fr auto', gap: '8px', marginBottom: '8px' }}>
-                <input placeholder="Nombre" value={p.nombre} onChange={e => updateProducto(i, 'nombre', e.target.value)} style={{ background: 'var(--bg1)', border: '1px solid var(--border)', borderRadius: '6px', padding: '8px 12px', color: 'var(--text1)', fontSize: '13px' }} />
-                <input placeholder="Precio" value={p.precio} onChange={e => updateProducto(i, 'precio', e.target.value)} style={{ background: 'var(--bg1)', border: '1px solid var(--border)', borderRadius: '6px', padding: '8px 12px', color: 'var(--text1)', fontSize: '13px' }} />
-                <input placeholder="Descripción" value={p.descripcion} onChange={e => updateProducto(i, 'descripcion', e.target.value)} style={{ background: 'var(--bg1)', border: '1px solid var(--border)', borderRadius: '6px', padding: '8px 12px', color: 'var(--text1)', fontSize: '13px' }} />
-                <button onClick={() => removeProducto(i)} style={{ background: 'rgba(239,68,68,0.1)', border: 'none', borderRadius: '6px', color: 'var(--red)', cursor: 'pointer', padding: '0 10px', fontSize: '16px' }}>×</button>
+                {['nombre', 'precio', 'descripcion'].map((campo) => (
+                  <input
+                    key={campo}
+                    placeholder={campo[0].toUpperCase() + campo.slice(1)}
+                    value={p[campo]}
+                    onChange={(e) => updateProducto(i, campo, e.target.value)}
+                    style={{
+                      background: 'var(--bg3)', border: '1px solid var(--border)', borderRadius: '6px',
+                      padding: '8px 12px', color: 'var(--text)', fontSize: '13px', minWidth: 0,
+                    }}
+                  />
+                ))}
+                <button
+                  onClick={() => removeProducto(i)}
+                  disabled={productos.length === 1}
+                  title={productos.length === 1 ? 'Debe quedar al menos una fila' : 'Quitar'}
+                  style={{
+                    background: 'rgba(239,68,68,0.1)', border: 'none', borderRadius: '6px',
+                    color: 'var(--red)', cursor: productos.length === 1 ? 'not-allowed' : 'pointer',
+                    padding: '0 10px', fontSize: '16px', opacity: productos.length === 1 ? 0.4 : 1,
+                  }}
+                >×</button>
               </div>
             ))}
           </div>
 
-          {/* SECCIÓN MIROFISH */}
           <div style={{ marginBottom: '24px', border: '1px solid var(--border)', borderRadius: '12px', overflow: 'hidden' }}>
             <div style={{
               padding: '14px 20px', background: 'rgba(249,115,22,0.05)',
               borderBottom: usarMiroFish ? '1px solid var(--border)' : 'none',
-              display: 'flex', justifyContent: 'space-between', alignItems: 'center'
+              display: 'flex', justifyContent: 'space-between', alignItems: 'center',
             }}>
               <div>
                 <div style={{ fontWeight: 700, fontSize: '14px' }}>🐟 Simulación MiroFish</div>
-                <div style={{ fontSize: '12px', color: 'var(--text3)' }}>Predice el rendimiento del creativo antes de lanzar a Meta</div>
+                <div style={{ fontSize: '12px', color: 'var(--text3)' }}>
+                  Estima la reacción al creativo antes de lanzar a Meta
+                </div>
               </div>
-              <label style={{ display: 'flex', alignItems: 'center', gap: '8px', cursor: 'pointer' }}>
-                <span style={{ fontSize: '12px', color: 'var(--text2)' }}>{usarMiroFish ? 'Activado' : 'Desactivado'}</span>
-                <div onClick={() => setUsarMiroFish(!usarMiroFish)} style={{
-                  width: '40px', height: '22px', borderRadius: '11px', cursor: 'pointer',
+              <button
+                type="button"
+                onClick={() => setUsarMiroFish(!usarMiroFish)}
+                aria-pressed={usarMiroFish}
+                style={{
+                  display: 'flex', alignItems: 'center', gap: '8px', background: 'none',
+                  border: 'none', cursor: 'pointer', padding: 0,
+                }}
+              >
+                <span style={{ fontSize: '12px', color: 'var(--text2)' }}>
+                  {usarMiroFish ? 'Activado' : 'Desactivado'}
+                </span>
+                <span style={{
+                  width: '40px', height: '22px', borderRadius: '11px', display: 'block',
                   background: usarMiroFish ? 'var(--accent)' : 'var(--border)',
-                  position: 'relative', transition: 'background 0.2s'
+                  position: 'relative', transition: 'background 0.2s',
                 }}>
-                  <div style={{
+                  <span style={{
                     position: 'absolute', top: '3px', left: usarMiroFish ? '21px' : '3px',
                     width: '16px', height: '16px', borderRadius: '50%', background: '#fff',
-                    transition: 'left 0.2s'
+                    transition: 'left 0.2s',
                   }} />
-                </div>
-              </label>
+                </span>
+              </button>
             </div>
 
             {usarMiroFish && (
               <div style={{ padding: '20px' }}>
                 <div style={{ fontSize: '12px', color: 'var(--text3)', marginBottom: '16px' }}>
-                  6 agentes IA (lead frío, tibio, caliente, objeción precio, desconfiado, crítico) reaccionarán a tu creativo.
+                  6 agentes IA (lead frío, tibio, caliente, objeción precio, desconfiado, crítico)
+                  reaccionarán a tu creativo.
                 </div>
-                {input('Copy del anuncio', 'copy', 'Texto exacto del anuncio de Facebook/Instagram...', true, creativo, setCreativo)}
+                {input('Copy del anuncio', 'copy', 'Texto exacto del anuncio de Facebook/Instagram…', true, creativo, setCreativo)}
                 {input('CTA del anuncio', 'cta', 'Ej: Cotiza ahora, Escríbenos, Ver oferta', false, creativo, setCreativo)}
-                {input('Descripción de la imagen', 'imagen_desc', 'Ej: Hilux en camino de tierra al amanecer...', false, creativo, setCreativo)}
+                {input('Descripción de la imagen', 'imagen_desc', 'Ej: Hilux en camino de tierra al amanecer…', false, creativo, setCreativo)}
                 {input('Segmento objetivo', 'segmento', 'Ej: Hombres 30-55, empresarios, Trujillo', false, creativo, setCreativo)}
-                {(!creativo.copy || !creativo.cta) && (
-                  <div style={{ fontSize: '12px', color: 'var(--text3)', padding: '8px 12px', background: 'var(--bg1)', borderRadius: '6px' }}>
+                {!puedeSimular && (
+                  <div style={{
+                    fontSize: '12px', color: 'var(--text3)', padding: '8px 12px',
+                    background: 'var(--bg3)', borderRadius: '6px',
+                  }}>
                     ⚠️ Copy y CTA son requeridos para simular. Si los dejas vacíos, se guarda sin simular.
                   </div>
                 )}
@@ -298,16 +477,14 @@ export default function Campanas() {
             width: '100%', padding: '14px',
             background: saving ? 'var(--border)' : 'var(--accent)',
             color: '#fff', border: 'none', borderRadius: '8px', fontWeight: 700, fontSize: '15px',
-            cursor: saving ? 'not-allowed' : 'pointer'
+            cursor: saving ? 'not-allowed' : 'pointer',
           }}>
-            {saving ? 'Guardando...' : usarMiroFish && creativo.copy && creativo.cta ? '🐟 Guardar + Simular con MiroFish' : '🚀 Guardar y Activar Campaña'}
+            {saving ? 'Guardando…' : puedeSimular ? '🐟 Guardar + Simular con MiroFish' : '🚀 Guardar Campaña'}
           </button>
         </div>
       )}
 
-      <style>{`
-        @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-      `}</style>
+      <style>{`@keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }`}</style>
     </div>
   )
 }

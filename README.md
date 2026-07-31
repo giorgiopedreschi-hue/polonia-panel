@@ -1,16 +1,86 @@
-# React + Vite
+# Polonia Panel
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Panel de control de Polonia Marketing. React 19 + Vite.
 
-Currently, two official plugins are available:
+## Fases
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
+El producto tiene dos fases y el panel se adapta con `VITE_FASE`:
 
-## React Compiler
+- **Fase 1** (por defecto) — simulación de creativos con MiroFish antes de lanzar
+  a Meta. Pestañas: Dashboard, Clientes, Campañas IA, Flujos N8n.
+- **Fase 2** — añade WhatsApp: scoring de conversaciones y respuestas del agente
+  Sierra. Suma las pestañas Analytics y Agente IA. Requiere el permiso de
+  WhatsApp Business concedido por Meta.
 
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
+## Puesta en marcha
 
-## Expanding the ESLint configuration
+```bash
+npm install
+cp .env.example .env    # y completa los valores
+npm run dev
+```
 
-If you are developing a production application, we recommend using TypeScript with type-aware lint rules enabled. Check out the [TS template](https://github.com/vitejs/vite/tree/main/packages/create-vite/template-react-ts) for information on how to integrate TypeScript and [`typescript-eslint`](https://typescript-eslint.io) in your project.
+El panel se niega a arrancar si falta configuración obligatoria, y muestra en
+pantalla exactamente qué falta.
+
+## Variables de entorno
+
+| Variable | Obligatoria | Descripción |
+|---|---|---|
+| `VITE_SUPABASE_URL` | sí | URL del proyecto Supabase |
+| `VITE_SUPABASE_ANON_KEY` | sí | Key **anon** (nunca `service_role`) |
+| `VITE_API_BASE` | sí | Backend de Sierra / MiroFish |
+| `VITE_N8N_BASE` | no | URL de n8n. Sin ella, el tab Flujos queda desactivado |
+| `VITE_FASE` | no | `1` (por defecto) o `2` |
+
+> **Todo lo que empieza por `VITE_` se compila dentro del bundle** y es visible
+> para cualquiera que abra el panel en el navegador. Ahí solo van valores
+> públicos. La key anon únicamente es segura con RLS activado en las tablas
+> `leads`, `mensajes` y `clientes`.
+
+Las credenciales de n8n y Telegram no van en `.env`: se introducen desde la UI
+del tab Flujos y se guardan en el `localStorage` del navegador.
+
+## Estructura
+
+```
+src/
+  lib/
+    config.js    Configuración desde entorno + validación de arranque
+    api.js       Cliente HTTP con timeout, cancelación y validación de respuesta
+    scoring.js   Fuente única de verdad para los scores 0-100
+    n8n.js       Emparejado de plantillas con workflows reales de n8n
+  components/
+    Dashboard.jsx  Campanas.jsx  Clientes.jsx  Flujos.jsx
+    Analytics.jsx  Agente.jsx                       (Fase 2)
+    MiroFish.jsx      ScoreBadge + SimulacionDetalle
+    ErrorBoundary.jsx ConfigError.jsx
+```
+
+## Scripts
+
+```bash
+npm run dev      # servidor de desarrollo
+npm run build    # build de producción
+npm run lint     # eslint
+```
+
+## Deuda conocida
+
+Estos puntos no se pueden resolver desde el frontend:
+
+- **Rotar credenciales.** La `service_role` key de Supabase y el bot token de
+  Telegram estuvieron hardcodeados y siguen en el historial de git. Hay que
+  rotarlos en Supabase y en @BotFather.
+- **RLS.** Activar Row Level Security en `leads`, `mensajes` y `clientes` antes
+  de exponer el panel con la key anon.
+- **Autenticación.** El panel no tiene login: quien tenga la URL puede operarlo.
+- **`clientes.created_at`.** Lo pone el navegador. Debería ser `DEFAULT now()`
+  en Postgres.
+- **Endpoint `POST /prompt`.** El botón "Guardar Prompt" ahora envía de verdad;
+  si el backend no expone esa ruta, mostrará el error en lugar de fingir éxito.
+- **Predicción de costo.** MiroFish estima calidad de creativo y CTR, pero no
+  costo. Para optimizar CPA hace falta leer CPM y gasto reales desde la Meta
+  Marketing API (`/insights`) y registrar el resultado real de cada creativo,
+  para poder medir el error del modelo y recalibrar los umbrales (hoy 70/50,
+  sin calibrar).
