@@ -69,11 +69,8 @@ npm run lint     # eslint
 
 Estos puntos no se pueden resolver desde el frontend:
 
-- **Rotar credenciales.** La `service_role` key de Supabase y el bot token de
-  Telegram estuvieron hardcodeados y siguen en el historial de git. Hay que
-  rotarlos en Supabase y en @BotFather.
-- **RLS.** Activar Row Level Security en `leads`, `mensajes` y `clientes` antes
-  de exponer el panel con la key anon.
+- **Rotar credenciales.** Runbook paso a paso en [`docs/ROTACION.md`](docs/ROTACION.md).
+- **RLS.** Script listo para pegar en el SQL Editor: [`supabase/01_rls.sql`](supabase/01_rls.sql).
 - **Autenticación.** El panel no tiene login: quien tenga la URL puede operarlo.
 - **`clientes.created_at`.** Lo pone el navegador. Debería ser `DEFAULT now()`
   en Postgres.
