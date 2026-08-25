@@ -5,25 +5,23 @@
 --
 -- CONTEXTO: hasta ahora el panel usaba la key `service_role` desde el
 -- navegador. Esa key ignora RLS por diseño, así que las políticas de abajo
--- no sirven de nada mientras siga en uso. El orden correcto es:
---   1. Ejecutar este script
---   2. Rotar la service_role key (Settings → API → Rotate)
---   3. Poner la key `anon` en VITE_SUPABASE_ANON_KEY
+-- no sirven de nada mientras siga en uso.
 --
--- IMPORTANTE — LEE ESTO ANTES DE EJECUTAR:
--- Estas políticas exigen usuario autenticado (`authenticated`). El panel HOY
--- NO TIENE LOGIN, así que al aplicarlas dejará de leer datos hasta que se le
--- añada autenticación de Supabase.
+-- ORDEN COMPLETO (el login ya está implementado en src/components/Login.jsx):
+--   1. Ejecuta este script  → RLS activo, panel sigue funcionando
+--   2. Rota la service_role key y pon la anon en VITE_SUPABASE_ANON_KEY
+--   3. Despliega el panel con login y comprueba que entras con tu correo
+--   4. Ejecuta 02_cerrar_a_autenticados.sql → cierra el acceso público
 --
--- Si necesitas que el panel siga funcionando mientras tanto, ejecuta solo la
--- SECCIÓN A y deja la B comentada: eso ya te quita el riesgo grande (escritura
--- y borrado masivo con service_role) aunque la lectura siga siendo pública.
--- La SECCIÓN B es el objetivo final, junto con el login.
+-- Este script deja la LECTURA abierta al rol anon a propósito: así el panel no
+-- se queda a oscuras entre el paso 1 y el 4. Ya elimina el riesgo grande —
+-- borrado y cambios de esquema, que la service_role sí permitía— pero no es
+-- control de acceso. Eso lo da el paso 4.
 
 begin;
 
 -- ============================================================
--- SECCIÓN A — Activar RLS y cerrar la escritura
+-- Activar RLS y cerrar la escritura
 -- ============================================================
 -- Con RLS activo y sin políticas, nadie que use la key anon puede tocar nada.
 -- Después damos permisos de solo lectura, que es lo que el panel necesita hoy.
@@ -68,31 +66,10 @@ create policy "edicion anon clientes" on public.clientes for update to anon usin
 
 
 -- ============================================================
--- SECCIÓN B — Cerrar la lectura a usuarios autenticados
+-- Cerrar a usuarios autenticados
 -- ============================================================
--- Descomenta este bloque CUANDO el panel tenga login de Supabase.
--- Sustituye por completo a las políticas anon de la sección A.
---
--- drop policy if exists "lectura anon leads"     on public.leads;
--- drop policy if exists "lectura anon mensajes"  on public.mensajes;
--- drop policy if exists "lectura anon clientes"  on public.clientes;
--- drop policy if exists "alta anon clientes"     on public.clientes;
--- drop policy if exists "edicion anon clientes"  on public.clientes;
---
--- revoke all on public.leads    from anon;
--- revoke all on public.mensajes from anon;
--- revoke all on public.clientes from anon;
---
--- grant select                 on public.leads    to authenticated;
--- grant select                 on public.mensajes to authenticated;
--- grant select, insert, update on public.clientes to authenticated;
---
--- create policy "lectura auth leads"     on public.leads    for select to authenticated using (true);
--- create policy "lectura auth mensajes"  on public.mensajes for select to authenticated using (true);
--- create policy "lectura auth clientes"  on public.clientes for select to authenticated using (true);
--- create policy "alta auth clientes"     on public.clientes for insert to authenticated with check (true);
--- create policy "edicion auth clientes"  on public.clientes for update to authenticated using (true) with check (true);
-
+-- Está en 02_cerrar_a_autenticados.sql, para poder ejecutarlo por separado
+-- cuando el panel con login ya esté desplegado y verificado.
 
 -- ============================================================
 -- Arreglo de deuda: created_at lo pone el navegador

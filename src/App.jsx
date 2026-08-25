@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo } from 'react'
-import { createClient } from '@supabase/supabase-js'
 import Dashboard from './components/Dashboard'
 import Clientes from './components/Clientes'
 import Campanas from './components/Campanas'
@@ -8,7 +7,10 @@ import Agente from './components/Agente'
 import Flujos from './components/Flujos'
 import ErrorBoundary from './components/ErrorBoundary'
 import ConfigError from './components/ConfigError'
-import { SUPABASE_URL, SUPABASE_ANON_KEY, API_BASE, erroresConfig, FASE } from './lib/config'
+import Login from './components/Login'
+import { API_BASE, erroresConfig, FASE } from './lib/config'
+import { supabase } from './lib/supabase'
+import { useSesion } from './lib/useSesion'
 import { getJSON } from './lib/api'
 
 const TABS = [
@@ -23,18 +25,31 @@ const TABS = [
 const HEALTH_MS = 30000
 
 export default function App() {
-  // Sin las credenciales no tiene sentido montar nada: antes se creaba el
-  // cliente igual y cada consulta fallaba por separado sin explicar por qué.
+  // Sin credenciales no tiene sentido montar nada: antes se creaba el cliente
+  // igual y cada consulta fallaba por separado sin explicar por qué.
   if (erroresConfig.length > 0) return <ConfigError errores={erroresConfig} />
-  return <Panel />
+  return <Puerta />
 }
 
-function Panel() {
-  const supabase = useMemo(
-    () => createClient(SUPABASE_URL, SUPABASE_ANON_KEY),
-    []
-  )
+/** Decide entre pantalla de carga, login y panel según la sesión. */
+function Puerta() {
+  const sesion = useSesion()
 
+  if (sesion === undefined) {
+    return (
+      <div style={{
+        minHeight: '100vh', display: 'flex', alignItems: 'center',
+        justifyContent: 'center', background: 'var(--bg)',
+        color: 'var(--text3)', fontFamily: 'IBM Plex Mono, monospace', fontSize: '13px',
+      }}>Comprobando sesión…</div>
+    )
+  }
+
+  if (sesion === null) return <Login />
+  return <Panel sesion={sesion} />
+}
+
+function Panel({ sesion }) {
   const visibles = useMemo(() => TABS.filter((t) => t.fase <= FASE), [])
   const [tab, setTab] = useState(visibles[0].id)
   const [sistemaStatus, setSistemaStatus] = useState(null)
@@ -120,8 +135,28 @@ function Panel() {
               weekday: 'short', day: 'numeric', month: 'short', year: 'numeric',
             })}
           </div>
+
+          <div style={{
+            marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border)',
+          }}>
+            <div style={{
+              fontSize: '11px', color: 'var(--text2)', marginBottom: '6px',
+              overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap',
+            }} title={sesion.user?.email}>
+              {sesion.user?.email}
+            </div>
+            <button
+              onClick={() => supabase.auth.signOut()}
+              style={{
+                background: 'none', border: 'none', padding: 0,
+                color: 'var(--text3)', cursor: 'pointer', fontSize: '11px',
+                textDecoration: 'underline',
+              }}
+            >Cerrar sesión</button>
+          </div>
+
           {FASE === 1 && (
-            <div style={{ fontSize: '10px', color: 'var(--text3)', marginTop: '8px', lineHeight: 1.5 }}>
+            <div style={{ fontSize: '10px', color: 'var(--text3)', marginTop: '12px', lineHeight: 1.5 }}>
               Fase 2 (WhatsApp) oculta.<br />Actívala con VITE_FASE=2
             </div>
           )}

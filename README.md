@@ -41,6 +41,12 @@ pantalla exactamente qué falta.
 Las credenciales de n8n y Telegram no van en `.env`: se introducen desde la UI
 del tab Flujos y se guardan en el `localStorage` del navegador.
 
+## Acceso
+
+El panel exige login por enlace mágico. Los usuarios se invitan desde Supabase
+(Authentication → Users → Invite) — no hay registro abierto. Puesta a punto en
+[`docs/LOGIN.md`](docs/LOGIN.md).
+
 ## Estructura
 
 ```
@@ -50,9 +56,12 @@ src/
     api.js       Cliente HTTP con timeout, cancelación y validación de respuesta
     scoring.js   Fuente única de verdad para los scores 0-100
     n8n.js       Emparejado de plantillas con workflows reales de n8n
+    supabase.js  Cliente único de Supabase (lleva la sesión)
+    useSesion.js Hook de sesión: cargando / sin sesión / dentro
   components/
     Dashboard.jsx  Campanas.jsx  Clientes.jsx  Flujos.jsx
     Analytics.jsx  Agente.jsx                       (Fase 2)
+    Login.jsx         Enlace mágico
     MiroFish.jsx      ScoreBadge + SimulacionDetalle
     ErrorBoundary.jsx ConfigError.jsx
 ```
@@ -71,7 +80,6 @@ Estos puntos no se pueden resolver desde el frontend:
 
 - **Rotar credenciales.** Runbook paso a paso en [`docs/ROTACION.md`](docs/ROTACION.md).
 - **RLS.** Script listo para pegar en el SQL Editor: [`supabase/01_rls.sql`](supabase/01_rls.sql).
-- **Autenticación.** El panel no tiene login: quien tenga la URL puede operarlo.
 - **`clientes.created_at`.** Lo pone el navegador. Debería ser `DEFAULT now()`
   en Postgres.
 - **Endpoint `POST /prompt`.** El botón "Guardar Prompt" ahora envía de verdad;
