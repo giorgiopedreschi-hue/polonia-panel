@@ -1,8 +1,9 @@
-import { useState, useEffect, useRef, useCallback } from 'react'
+import { useState, useEffect, useRef, useCallback, useMemo } from 'react'
 import { API_BASE } from '../lib/config'
 import { getJSON, postJSON, comoArray, fueCancelado, ApiError } from '../lib/api'
 import { veredictoScore, tieneScore } from '../lib/scoring'
 import { ScoreBadge, SimulacionDetalle } from './MiroFish'
+import { generarPanel, resumirPanel, PANEL_MIN, PANEL_MAX, PANEL_POR_DEFECTO } from '../lib/panel'
 
 const OBJETIVOS = [
   { value: 'cierre', label: 'Cierre de venta' },
@@ -35,6 +36,7 @@ export default function Campanas() {
   const [errorCarga, setErrorCarga] = useState(null)
   const [productos, setProductos] = useState([{ nombre: '', precio: '', descripcion: '' }])
   const [usarMiroFish, setUsarMiroFish] = useState(true)
+  const [tamanoPanel, setTamanoPanel] = useState(PANEL_POR_DEFECTO)
   const [form, setForm] = useState(FORM_VACIO)
   const [creativo, setCreativo] = useState(CREATIVO_VACIO)
 
@@ -42,6 +44,14 @@ export default function Campanas() {
   // pestaña. Sin esto el polling seguía vivo contra el cliente anterior y al
   // resolver pisaba la lista del cliente actual con datos ajenos.
   const pollAbort = useRef(null)
+
+  // El jurado se deriva del segmento y es determinista, así que dos versiones
+  // de un mismo creativo se juzgan contra exactamente el mismo panel.
+  const panel = useMemo(
+    () => generarPanel(creativo.segmento, tamanoPanel),
+    [creativo.segmento, tamanoPanel]
+  )
+  const resumen = useMemo(() => resumirPanel(panel), [panel])
 
   const ok = (texto) => setMsg({ tipo: 'ok', texto })
   const error = (texto) => setMsg({ tipo: 'error', texto })
@@ -169,7 +179,11 @@ export default function Campanas() {
         datos_campana: { ...form, productos: productos.filter((p) => p.nombre.trim()) },
       }
       const conSimulacion = usarMiroFish && creativo.copy.trim() && creativo.cta.trim()
-      if (conSimulacion) body.creativo = creativo
+      if (conSimulacion) {
+        // El panel viaja junto al creativo. Un backend que aún no lo lea
+        // ignorará el campo y seguirá usando sus 6 agentes de siempre.
+        body.creativo = { ...creativo, panel, agentes: panel.length }
+      }
 
       const d = await postJSON(`${API_BASE}/entrenar-campana`, body)
 
@@ -320,7 +334,7 @@ export default function Campanas() {
                         padding: '4px 10px', borderRadius: '20px', fontWeight: 700,
                       }}>ACTIVA</span>
                     )}
-                    <ScoreBadge score={c.simulacion_score} veredicto={c.simulacion_veredicto} />
+                    <ScoreBadge score={c.simulacion_score} veredicto={c.simulacion_veredicto} agentes={c.simulacion_agentes} />
                   </div>
                 </div>
 
@@ -454,13 +468,79 @@ export default function Campanas() {
             {usarMiroFish && (
               <div style={{ padding: '20px' }}>
                 <div style={{ fontSize: '12px', color: 'var(--text3)', marginBottom: '16px' }}>
-                  6 agentes IA (lead frío, tibio, caliente, objeción precio, desconfiado, crítico)
-                  reaccionarán a tu creativo.
+                  Un panel de agentes IA reaccionará a tu creativo. Su perfil —edad, género,
+                  ocupación y lugar— sale del segmento que escribas abajo.
                 </div>
                 {input('Copy del anuncio', 'copy', 'Texto exacto del anuncio de Facebook/Instagram…', true, creativo, setCreativo)}
                 {input('CTA del anuncio', 'cta', 'Ej: Cotiza ahora, Escríbenos, Ver oferta', false, creativo, setCreativo)}
                 {input('Descripción de la imagen', 'imagen_desc', 'Ej: Hilux en camino de tierra al amanecer…', false, creativo, setCreativo)}
                 {input('Segmento objetivo', 'segmento', 'Ej: Hombres 30-55, empresarios, Trujillo', false, creativo, setCreativo)}
+
+                <div style={{
+                  marginBottom: '16px', padding: '14px', background: 'var(--bg3)',
+                  border: '1px solid var(--border)', borderRadius: '8px',
+                }}>
+                  <div style={{
+                    display: 'flex', justifyContent: 'space-between', alignItems: 'center',
+                    marginBottom: '10px', gap: '12px', flexWrap: 'wrap',
+                  }}>
+                    <label style={{
+                      fontSize: '11px', color: 'var(--text3)', textTransform: 'uppercase',
+                      letterSpacing: '1px',
+                    }}>Tamaño del panel</label>
+                    <span style={{
+                      fontSize: '13px', fontWeight: 700, color: 'var(--accent)',
+                      fontFamily: 'IBM Plex Mono, monospace',
+                    }}>{tamanoPanel} agentes</span>
+                  </div>
+
+                  <input
+                    type="range" min={PANEL_MIN} max={PANEL_MAX} step={1}
+                    value={tamanoPanel}
+                    onChange={(e) => setTamanoPanel(Number(e.target.value))}
+                    style={{ width: '100%', accentColor: 'var(--accent)' }}
+                  />
+
+                  <div style={{
+                    display: 'flex', justifyContent: 'space-between',
+                    fontSize: '10px', color: 'var(--text3)', marginBottom: '12px',
+                  }}>
+                    <span>{PANEL_MIN} · rápido</span>
+                    <span>{PANEL_MAX} · preciso</span>
+                  </div>
+
+                  {/* Un panel grande cuesta y tarda: son llamadas al modelo por
+                      agente. Mejor decirlo aquí que sorprender con la factura. */}
+                  <div style={{
+                    fontSize: '11px', color: tamanoPanel > 50 ? 'var(--accent)' : 'var(--text3)',
+                    lineHeight: 1.6, marginBottom: '12px',
+                  }}>
+                    Precisión ±{Math.max(1, Math.round(100 / tamanoPanel / 2))} pts ·
+                    ~{Math.ceil(tamanoPanel / 6)}× el costo y la duración de un panel de 6
+                    {tamanoPanel > 50 && ' · puede tardar varios minutos'}
+                  </div>
+
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {resumen.porPostura.map((p) => (
+                      <span key={p.etiqueta} style={{
+                        fontSize: '11px', background: 'var(--bg2)', border: '1px solid var(--border)',
+                        borderRadius: '20px', padding: '3px 10px', color: 'var(--text2)',
+                      }}>
+                        {p.etiqueta} <b style={{ color: 'var(--text)' }}>{p.n}</b>
+                      </span>
+                    ))}
+                  </div>
+
+                  <div style={{ fontSize: '11px', color: 'var(--text3)', marginTop: '10px' }}>
+                    {creativo.segmento.trim()
+                      ? `Edades ${resumen.edadMin}-${resumen.edadMax} · ${
+                          Object.entries(resumen.generos)
+                            .map(([g, n]) => `${n} ${g}${n > 1 ? 's' : ''}`)
+                            .join(' · ')
+                        }`
+                      : 'Sin segmento: panel genérico. Descríbelo arriba para afinarlo.'}
+                  </div>
+                </div>
                 {!puedeSimular && (
                   <div style={{
                     fontSize: '12px', color: 'var(--text3)', padding: '8px 12px',

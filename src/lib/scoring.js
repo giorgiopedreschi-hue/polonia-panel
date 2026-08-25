@@ -62,15 +62,26 @@ export function promedioScore(valores) {
 }
 
 /**
- * Precisión real del score de MiroFish. El panel son 6 agentes, así que la
- * resolución efectiva es ~100/6 ≈ 17 puntos: un 68 y un 71 son el mismo
- * resultado aunque cruce el corte de 70. Se usa para avisar en la UI cuando un
- * score cae lo bastante cerca de un corte como para que la decisión sea ruido.
+ * Precisión real del score según cuántos agentes lo produjeron.
+ *
+ * Con un panel de 6, la resolución efectiva es ~100/6 ≈ 17 puntos: un 68 y un
+ * 71 son el mismo resultado aunque uno cruce el corte de 70 y el otro no. Con
+ * 100 agentes baja a ~1 punto y el número por fin significa algo.
+ *
+ * Por eso el margen se calcula desde el tamaño real del panel en vez de estar
+ * fijo: si subes los agentes, la advertencia de "está en el límite" debe
+ * volverse más exigente sola.
  */
-export const AGENTES_MIROFISH = 6
-export const MARGEN_MIROFISH = Math.round(100 / AGENTES_MIROFISH / 2) // ±8 pts
+export const AGENTES_POR_DEFECTO = 6
 
-export function scoreEsAmbiguo(score) {
+export function margenScore(agentes = AGENTES_POR_DEFECTO) {
+  const n = Number.isFinite(agentes) && agentes > 0 ? agentes : AGENTES_POR_DEFECTO
+  return Math.max(1, Math.round(100 / n / 2))
+}
+
+/** true si el score cae tan cerca de un corte que la decisión es ruido. */
+export function scoreEsAmbiguo(score, agentes = AGENTES_POR_DEFECTO) {
   if (!tieneScore(score)) return false
-  return Object.values(CORTES).some((corte) => Math.abs(score - corte) <= MARGEN_MIROFISH)
+  const margen = margenScore(agentes)
+  return Object.values(CORTES).some((corte) => Math.abs(score - corte) <= margen)
 }

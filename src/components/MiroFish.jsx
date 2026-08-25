@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
   colorScore, fondoScore, etiquetaScore, tieneScore,
-  scoreEsAmbiguo, MARGEN_MIROFISH, AGENTES_MIROFISH,
+  scoreEsAmbiguo, margenScore, AGENTES_POR_DEFECTO,
 } from '../lib/scoring'
 
 // Estos dos componentes se usaban en Campanas.jsx pero sus definiciones se
@@ -10,11 +10,11 @@ import {
 // Campañas lanzaba `ReferenceError: ScoreBadge is not defined` en cuanto había
 // una campaña. Recuperados de 13b8624:src/components/Campanas.jsx.bak.
 
-export function ScoreBadge({ score, veredicto }) {
+export function ScoreBadge({ score, veredicto, agentes }) {
   if (!tieneScore(score)) return null
 
   const color = colorScore(score)
-  const ambiguo = scoreEsAmbiguo(score)
+  const ambiguo = scoreEsAmbiguo(score, agentes)
   // El arco del círculo: r=15 → circunferencia ≈ 94.
   const arco = (Math.max(0, Math.min(100, score)) / 100) * 94
 
@@ -63,6 +63,9 @@ export function SimulacionDetalle({ sim }) {
   const ctr = sim.tasa_click_estimada
   const positivos = sim.leads_positivos
   const negativos = sim.leads_negativos
+  // El backend informa cuántos agentes corrieron; si no lo manda, asumimos el
+  // panel clásico de 6 en vez de fingir una precisión que no tenemos.
+  const agentes = Number.isFinite(sim.agentes) ? sim.agentes : AGENTES_POR_DEFECTO
 
   return (
     <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid var(--border)' }}>
@@ -120,7 +123,7 @@ export function SimulacionDetalle({ sim }) {
           </div>
 
           <div style={{ fontSize: '10px', color: 'var(--text3)', marginTop: '10px', lineHeight: 1.5 }}>
-            Estimación de {AGENTES_MIROFISH} agentes simulados (±{MARGEN_MIROFISH} pts).
+            Estimación de {agentes} agentes simulados (±{margenScore(agentes)} pts).
             No incluye costo real: sin CPM de Meta no se puede predecir CPA.
           </div>
         </div>
