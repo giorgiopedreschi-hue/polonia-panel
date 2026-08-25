@@ -18,8 +18,8 @@ tabla, para cualquiera que abriera el panel y pulsara F12.
 
 **Proyecto afectado:** `scjbfdbyygmkenjubdzg`
 
-1. Ejecuta primero [`supabase/01_rls.sql`](../supabase/01_rls.sql) en
-   **SQL Editor → Run**. Aplica RLS y deja el panel funcionando con la key anon.
+1. Ejecuta primero `npm run supabase:setup` (ver [`LOGIN.md`](LOGIN.md)).
+   Aplica RLS y deja el panel funcionando con la key anon.
 2. **Settings → API Keys** → junto a `service_role`, **Rotate**.
    Esto invalida la vieja al instante. Si algún backend o workflow de n8n la
    usa, actualízalos en el mismo momento — se caerán hasta que lo hagas.
@@ -95,12 +95,12 @@ Para la key de Supabase, añade su valor completo al mismo archivo de reemplazos
 
 ## Lo que sigue abierto
 
-**El panel no tiene login.** Con RLS y la key anon aplicados, quien tenga la URL
-todavía puede leer leads y clientes y dar de alta clientes nuevos. RLS reduce el
-daño — ya no se puede borrar ni alterar el esquema — pero no es control de
-acceso.
+**La lectura sigue abierta hasta el último paso.** Con RLS y la key anon
+aplicados, quien tenga la URL todavía puede leer leads y clientes. Es
+deliberado: así el panel no se queda a oscuras mientras rotas las keys. RLS ya
+elimina el riesgo grande — nadie puede borrar ni alterar el esquema — pero no es
+control de acceso.
 
-El cierre real es añadir Supabase Auth al panel y activar la **Sección B** de
-`01_rls.sql`, que restringe todo a usuarios autenticados. Es un cambio de
-arquitectura, no un parche: hay que decidir si es login por email, magic link o
-un solo usuario compartido.
+El login por enlace mágico ya está implementado. El cierre se completa con
+`npm run supabase:cerrar`, que restringe todo a usuarios autenticados — hazlo
+en cuanto confirmes que entras con tu correo. Detalles en [`LOGIN.md`](LOGIN.md).

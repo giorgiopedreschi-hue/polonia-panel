@@ -43,9 +43,12 @@ del tab Flujos y se guardan en el `localStorage` del navegador.
 
 ## Acceso
 
-El panel exige login por enlace mágico. Los usuarios se invitan desde Supabase
-(Authentication → Users → Invite) — no hay registro abierto. Puesta a punto en
-[`docs/LOGIN.md`](docs/LOGIN.md).
+El panel exige login por enlace mágico, sin contraseñas. No hay registro
+abierto: los usuarios se invitan desde Supabase.
+
+La configuración del proyecto está automatizada — RLS, permisos y ajustes de
+Auth se aplican con `npm run supabase:setup`. Los detalles y los pasos que
+siguen siendo manuales están en [`docs/LOGIN.md`](docs/LOGIN.md).
 
 ## Estructura
 
@@ -69,17 +72,22 @@ src/
 ## Scripts
 
 ```bash
-npm run dev      # servidor de desarrollo
-npm run build    # build de producción
-npm run lint     # eslint
+npm run dev              # servidor de desarrollo
+npm run build            # build de producción
+npm run lint             # eslint
+npm test                 # pruebas de scoring y emparejado n8n
+
+npm run supabase:setup   # RLS + configuración de Auth en el proyecto
+npm run supabase:cerrar  # cierra el acceso a usuarios autenticados
 ```
 
 ## Deuda conocida
 
 Estos puntos no se pueden resolver desde el frontend:
 
-- **Rotar credenciales.** Runbook paso a paso en [`docs/ROTACION.md`](docs/ROTACION.md).
-- **RLS.** Script listo para pegar en el SQL Editor: [`supabase/01_rls.sql`](supabase/01_rls.sql).
+- **Rotar credenciales.** Solo tú puedes: requiere tu sesión de Supabase y tu
+  cuenta de Telegram. Runbook en [`docs/ROTACION.md`](docs/ROTACION.md).
+- **Invitar usuarios.** Authentication → Users → Invite, un correo por persona.
 - **`clientes.created_at`.** Lo pone el navegador. Debería ser `DEFAULT now()`
   en Postgres.
 - **Endpoint `POST /prompt`.** El botón "Guardar Prompt" ahora envía de verdad;

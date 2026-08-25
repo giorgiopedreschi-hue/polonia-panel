@@ -1,6 +1,7 @@
 -- Cerrar el panel a usuarios autenticados
 -- ========================================
--- Ejecuta esto DESPUÉS de 01_rls.sql y DESPUÉS de haber desplegado el panel
+-- Se aplica con `npm run supabase:cerrar`, DESPUÉS de la migración de RLS y
+-- DESPUÉS de haber desplegado el panel
 -- con login (rama con src/components/Login.jsx). Sustituye las políticas
 -- abiertas de la Sección A por otras que exigen sesión iniciada.
 --
@@ -11,9 +12,8 @@
 -- ANTES DE EJECUTAR, comprueba que puedes entrar al panel con tu correo. Si lo
 -- corres sin haber desplegado el login, el panel se queda sin datos.
 
-begin;
 
--- Fuera las políticas abiertas de 01_rls.sql.
+-- Fuera las políticas abiertas de la migración de RLS.
 drop policy if exists "lectura anon leads"     on public.leads;
 drop policy if exists "lectura anon mensajes"  on public.mensajes;
 drop policy if exists "lectura anon clientes"  on public.clientes;
@@ -45,7 +45,6 @@ create policy "edicion auth clientes" on public.clientes for update to authentic
 -- Sigue sin concederse DELETE: el panel nunca borra, y no darlo evita un
 -- borrado accidental o malicioso aunque la cuenta esté comprometida.
 
-commit;
 
 -- Verificación: no debe quedar ninguna política para el rol `anon`.
 --

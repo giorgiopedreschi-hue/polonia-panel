@@ -1,6 +1,6 @@
 -- Row Level Security para el panel de Polonia
 -- =============================================
--- Pégalo completo en Supabase → SQL Editor → Run.
+-- Se aplica con `npm run supabase:setup` (o a mano en SQL Editor → Run).
 -- Es idempotente: puedes ejecutarlo varias veces sin romper nada.
 --
 -- CONTEXTO: hasta ahora el panel usaba la key `service_role` desde el
@@ -11,14 +11,13 @@
 --   1. Ejecuta este script  → RLS activo, panel sigue funcionando
 --   2. Rota la service_role key y pon la anon en VITE_SUPABASE_ANON_KEY
 --   3. Despliega el panel con login y comprueba que entras con tu correo
---   4. Ejecuta 02_cerrar_a_autenticados.sql → cierra el acceso público
+--   4. `npm run supabase:cerrar` → cierra el acceso público
 --
 -- Este script deja la LECTURA abierta al rol anon a propósito: así el panel no
 -- se queda a oscuras entre el paso 1 y el 4. Ya elimina el riesgo grande —
 -- borrado y cambios de esquema, que la service_role sí permitía— pero no es
 -- control de acceso. Eso lo da el paso 4.
 
-begin;
 
 -- ============================================================
 -- Activar RLS y cerrar la escritura
@@ -68,8 +67,9 @@ create policy "edicion anon clientes" on public.clientes for update to anon usin
 -- ============================================================
 -- Cerrar a usuarios autenticados
 -- ============================================================
--- Está en 02_cerrar_a_autenticados.sql, para poder ejecutarlo por separado
--- cuando el panel con login ya esté desplegado y verificado.
+-- Está en supabase/cerrar_a_autenticados.sql y se aplica con
+-- `npm run supabase:cerrar`, una vez que el panel con login esté desplegado y
+-- hayas comprobado que entras con tu correo.
 
 -- ============================================================
 -- Arreglo de deuda: created_at lo pone el navegador
@@ -80,7 +80,6 @@ create policy "edicion anon clientes" on public.clientes for update to anon usin
 alter table public.clientes
   alter column created_at set default now();
 
-commit;
 
 
 -- ============================================================
