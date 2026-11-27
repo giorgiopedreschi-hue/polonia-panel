@@ -54,8 +54,9 @@ siguen siendo manuales están en [`docs/LOGIN.md`](docs/LOGIN.md).
 
 - **Panel de Mensajes de Xioon** — contrato para conectar WhatsApp con el panel
   de Grupo Xioon AI: [`docs/INTEGRACION-MENSAJES.md`](docs/INTEGRACION-MENSAJES.md).
-  Las dos piezas que pide (ruta de envío y reenvío de entrantes) **no existen
-  todavía**, y dependen del permiso de WhatsApp de Meta.
+  Las dos piezas están construidas y probadas como workflows de n8n en
+  `integraciones/mensajes/n8n/`, sin desplegar: faltan las variables de entorno
+  y el permiso de WhatsApp de Meta.
 
 ## Estructura
 
@@ -86,6 +87,10 @@ npm test                 # pruebas de scoring y emparejado n8n
 
 npm run supabase:setup   # RLS + configuración de Auth en el proyecto
 npm run supabase:cerrar  # cierra el acceso a usuarios autenticados
+
+npm run mensajes:probar     # corre el código de los workflows con datos de prueba
+npm run mensajes:construir  # regenera los JSON de n8n desde lib/mapeo.mjs
+npm run mensajes:verificar  # avisa si los JSON quedaron desfasados
 ```
 
 ## Deuda conocida

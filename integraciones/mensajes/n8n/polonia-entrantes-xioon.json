@@ -1,0 +1,101 @@
+{
+  "name": "Polonia · Entrantes → panel Xioon (rama)",
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "nodes": [
+    {
+      "id": "disparador",
+      "name": "DISPARADOR — sustituir",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "xioon-entrante-prueba",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "entrante-prueba",
+        "options": {}
+      },
+      "notes": "Solo para importar y probar suelto. En producción esta rama se engancha al nodo que YA recibe el webhook de Meta en el workflow \"Meta → Sierra v4.0\". No sustituyas ese nodo: añade una segunda conexión desde su salida."
+    },
+    {
+      "id": "extraer",
+      "name": "Extraer mensajes de Xioon",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        220,
+        0
+      ],
+      "parameters": {
+        "mode": "runOnceForAllItems",
+        "jsCode": "// Lógica de la integración WhatsApp ↔ panel de Mensajes de Xioon.\n//\n// Vive aquí, probada, y de aquí se incrusta en los nodos Code de los workflows\n// de n8n (ver construir.mjs). Así el código que corre en producción es\n// exactamente el que pasan las pruebas, en vez de una copia que se desvía.\n//\n// Son funciones puras: ni red ni estado. Lo que toca la red son los nodos\n// HTTP Request del workflow.\n\n/** Compara dos secretos sin delatar en cuánto tiempo falla. */\nfunction tokenValido(recibido, esperado) {\n  if (typeof recibido !== 'string' || typeof esperado !== 'string') return false\n  if (esperado.length === 0) return false\n  if (recibido.length !== esperado.length) return false\n  let dif = 0\n  for (let i = 0; i < recibido.length; i++) {\n    dif |= recibido.charCodeAt(i) ^ esperado.charCodeAt(i)\n  }\n  return dif === 0\n}\n\n/** Saca el token de una cabecera `Authorization: Bearer xxx`. */\nfunction leerBearer(cabeceras) {\n  const h = cabeceras || {}\n  // Las cabeceras llegan en minúsculas por HTTP/2, pero no siempre.\n  const bruto = h.authorization || h.Authorization || ''\n  const m = /^Bearer\\s+(.+)$/i.exec(String(bruto).trim())\n  return m ? m[1].trim() : ''\n}\n\n/**\n * WhatsApp quiere el número en E.164 sin el `+` y sin separadores.\n * \"+51 999 888 777\" → \"51999888777\"\n */\nfunction normalizarTelefono(valor) {\n  const digitos = String(valor ?? '').replace(/\\D/g, '')\n  return digitos\n}\n\nconst TEL_RE = /^[1-9]\\d{7,14}$/\n\n/**\n * Valida una petición a POST /enviar.\n * Devuelve { ok: true, to, text } o { ok: false, estado, error }.\n *\n * Los códigos importan: 401 manda al panel de Xioon a revisar su token,\n * 400 a revisar su payload. Un 500 genérico los dejaría adivinando.\n */\nfunction validarEnvio({ cabeceras, cuerpo, tokenEsperado }) {\n  if (!tokenValido(leerBearer(cabeceras), tokenEsperado)) {\n    return { ok: false, estado: 401, error: 'Token inválido o ausente' }\n  }\n\n  const c = cuerpo && typeof cuerpo === 'object' ? cuerpo : {}\n  const to = normalizarTelefono(c.to)\n  if (!to) return { ok: false, estado: 400, error: 'Falta el campo \"to\"' }\n  if (!TEL_RE.test(to)) {\n    return { ok: false, estado: 400, error: `Teléfono inválido: \"${c.to}\". Usa E.164 sin +, ej: 51999888777` }\n  }\n\n  const text = typeof c.text === 'string' ? c.text.trim() : ''\n  if (!text) return { ok: false, estado: 400, error: 'Falta el campo \"text\"' }\n  // Límite de un mensaje de texto de la Cloud API.\n  if (text.length > 4096) {\n    return { ok: false, estado: 400, error: `El texto excede 4096 caracteres (${text.length})` }\n  }\n\n  return { ok: true, to, text }\n}\n\n/** Cuerpo que espera la WhatsApp Cloud API para un mensaje de texto. */\nfunction cuerpoCloudApi(to, text) {\n  return {\n    messaging_product: 'whatsapp',\n    recipient_type: 'individual',\n    to,\n    type: 'text',\n    text: { preview_url: false, body: text },\n  }\n}\n\n/**\n * Traduce la respuesta de la Cloud API al contrato que pidió Xioon:\n * {\"ok\":true,\"id\":...} o un error claro.\n */\nfunction respuestaEnvio(respuestaApi) {\n  const r = respuestaApi && typeof respuestaApi === 'object' ? respuestaApi : {}\n  const id = r.messages?.[0]?.id\n  if (id) return { estado: 200, cuerpo: { ok: true, id } }\n\n  // La Cloud API contesta 200 con `error` en algunos fallos, así que no basta\n  // mirar el código HTTP.\n  const err = r.error\n  if (err) {\n    return {\n      estado: 502,\n      cuerpo: {\n        ok: false,\n        error: err.message || 'La Cloud API rechazó el envío',\n        codigo: err.code ?? null,\n        detalle: err.error_data?.details ?? null,\n      },\n    }\n  }\n  return { estado: 502, cuerpo: { ok: false, error: 'La Cloud API no devolvió id de mensaje' } }\n}\n\n// ── Entrantes ────────────────────────────────────────────────────────────────\n\n/**\n * Extrae los mensajes de texto de un webhook de la WhatsApp Cloud API.\n *\n * El webhook también entrega acuses de entrega (`statuses`) sin ningún mensaje,\n * y mensajes que no son de texto (imagen, audio, ubicación). Ninguno de los dos\n * debe reenviarse al panel como si fuera un mensaje escrito: devolvemos [].\n *\n * @param {object} payload   el body del webhook\n * @param {string} soloDeNumero  phone_number_id del cliente; '' acepta todos\n * @returns {Array<{canal,tel,texto,nombre}>}\n */\nfunction extraerEntrantes(payload, soloDeNumero = '') {\n  const salida = []\n  const entries = Array.isArray(payload?.entry) ? payload.entry : []\n\n  for (const entry of entries) {\n    const changes = Array.isArray(entry?.changes) ? entry.changes : []\n    for (const change of changes) {\n      if (change?.field && change.field !== 'messages') continue\n      const value = change?.value\n      if (!value) continue\n\n      // Filtro por número de negocio: así solo se reenvía lo de Grupo Xioon y\n      // no la conversación de otros clientes de Polonia.\n      const numeroNegocio = String(value.metadata?.phone_number_id ?? '')\n      if (soloDeNumero && numeroNegocio !== String(soloDeNumero)) continue\n\n      const mensajes = Array.isArray(value.messages) ? value.messages : []\n      const contactos = Array.isArray(value.contacts) ? value.contacts : []\n\n      for (const m of mensajes) {\n        // Solo texto. Un 'image' o 'audio' no tiene cuerpo que mandar.\n        if (m?.type !== 'text') continue\n        const texto = m.text?.body\n        if (typeof texto !== 'string' || !texto.trim()) continue\n\n        const tel = normalizarTelefono(m.from)\n        if (!tel) continue\n\n        const contacto = contactos.find((c) => normalizarTelefono(c?.wa_id) === tel) || contactos[0]\n        salida.push({\n          canal: 'whatsapp',\n          tel,\n          texto,\n          nombre: contacto?.profile?.name || '',\n        })\n      }\n    }\n  }\n\n  return salida\n}\n\n// --- nodo: extraer los mensajes de texto del número de Grupo Xioon ---\n// Devuelve un item por mensaje, o ninguno si el webhook era un acuse de\n// entrega, un mensaje no-texto o de otro cliente. Devolver [] NO es un error:\n// significa \"esto no va al panel\".\nconst entrantes = extraerEntrantes($input.first().json.body ?? $input.first().json, $env.XIOON_PHONE_NUMBER_ID);\nreturn entrantes.map((e) => ({ json: e }));"
+      }
+    },
+    {
+      "id": "reenviar",
+      "name": "POST panel Xioon",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        440,
+        0
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.XIOON_PANEL_URL }}/api/entrante",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.XIOON_PANEL_TOKEN }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ canal: $json.canal, tel: $json.tel, texto: $json.texto, nombre: $json.nombre }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "connections": {
+    "DISPARADOR — sustituir": {
+      "main": [
+        [
+          {
+            "node": "Extraer mensajes de Xioon",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extraer mensajes de Xioon": {
+      "main": [
+        [
+          {
+            "node": "POST panel Xioon",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}
