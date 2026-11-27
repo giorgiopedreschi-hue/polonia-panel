@@ -1,0 +1,36 @@
+# Configuración del proyecto Supabase para el panel de Polonia.
+#
+# `supabase config push` sube este archivo al proyecto enlazado, así que la
+# configuración de Auth deja de hacerse a mano en el dashboard y queda versionada.
+#
+# Solo se declara lo que el panel necesita. Lo que no aparezca aquí conserva su
+# valor actual en el proyecto.
+
+project_id = "scjbfdbyygmkenjubdzg"
+
+[auth]
+enabled = true
+
+# A dónde vuelve el enlace mágico del correo. Se lee de la variable de entorno
+# SITE_URL para no fijar la URL de producción en el repositorio.
+site_url = "env(SITE_URL)"
+
+# URLs adicionales permitidas como destino tras autenticar. Sin la de
+# desarrollo, el enlace mágico no funciona en local.
+additional_redirect_urls = ["http://localhost:5173"]
+
+# CLAVE: nadie se da de alta solo. Los usuarios se invitan desde
+# Authentication → Users → Invite. El frontend también manda
+# shouldCreateUser: false, así que son dos cerrojos independientes.
+enable_signup = false
+
+# El panel no usa sesiones anónimas: dejarlas abiertas daría una vía de entrada
+# sin invitación.
+enable_anonymous_sign_ins = false
+
+[auth.email]
+enable_signup = false
+# Sin confirmación por correo el enlace mágico no tendría sentido.
+enable_confirmations = true
+# Enlaces de un solo uso, válidos una hora.
+otp_expiry = 3600

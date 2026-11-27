@@ -138,6 +138,9 @@ body::before {
 .dot-green  { background: var(--green); box-shadow: 0 0 6px var(--green); animation: pulse-dot 2.5s ease infinite; }
 .dot-red    { background: var(--red);   box-shadow: 0 0 6px var(--red); }
 .dot-orange { background: var(--accent); box-shadow: 0 0 6px var(--accent); animation: pulse-dot 2.5s ease infinite; }
+/* Estado intermedio: antes de la primera respuesta del health check no sabemos
+   si el agente está arriba, y pintarlo de rojo era un falso negativo en cada carga. */
+.dot-gray   { background: var(--text3); animation: pulse-dot 2.5s ease infinite; }
 
 .status-text {
   font-family: var(--mono);
