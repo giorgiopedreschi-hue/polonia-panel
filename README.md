@@ -50,6 +50,13 @@ La configuración del proyecto está automatizada — RLS, permisos y ajustes de
 Auth se aplican con `npm run supabase:setup`. Los detalles y los pasos que
 siguen siendo manuales están en [`docs/LOGIN.md`](docs/LOGIN.md).
 
+## Integraciones
+
+- **Panel de Mensajes de Xioon** — contrato para conectar WhatsApp con el panel
+  de Grupo Xioon AI: [`docs/INTEGRACION-MENSAJES.md`](docs/INTEGRACION-MENSAJES.md).
+  Las dos piezas que pide (ruta de envío y reenvío de entrantes) **no existen
+  todavía**, y dependen del permiso de WhatsApp de Meta.
+
 ## Estructura
 
 ```
